@@ -34,7 +34,8 @@ header{display:flex;justify-content:space-between;align-items:flex-start;gap:12p
 #guide{margin:8px auto 0;min-height:46px;padding:11px 16px;border-radius:99px;background:var(--card);border:1px solid var(--line);text-align:center;font-weight:700;font-size:15px}
 #guide.ok{background:#0d3b2c;border-color:var(--ok);color:#a7f3d0}
 #start{width:100%;margin-top:10px;background:#2563eb;border-color:#2563eb;padding:14px}
-#status{text-align:center;margin-top:6px}
+#status,#quality{text-align:center;margin-top:6px}
+#calBtn{width:100%;margin-top:10px}
 .stats{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-top:12px}
 .stats div{background:var(--card);padding:11px 14px}
 .stats b{display:block;font-size:16px}
@@ -99,11 +100,13 @@ footer{margin-top:16px}
   <div id="guide" aria-live="polite"></div>
   <button id="start" hidden>Compass chalu karein</button>
   <div id="status" class="mut"></div>
+  <div id="quality" class="mut"></div>
+  <button id="calBtn">Accuracy behtar karein (calibrate)</button>
   <div class="stats" id="stats"></div>
 
   <h2>Aap ki location se aaj ki directions</h2>
   <div id="overview"></div>
-  <footer class="mut">Degree asli (true) North se hain: 0° Shumal, 90° Mashriq. Phone ko leta kar pakrein, magnet aur loha door rakhein. Phone compass mein kai degree ka farq ho sakta hai. Pahar ya imaratein ho to suraj/chand der se nazar aa sakta hai. Suraj ko seedha na dekhein.</footer>
+  <footer class="mut">Degree asli (true) North se hain: 0° Shumal, 90° Mashriq. Lete phone mein ooperi sira nishana hai, khare phone mein peeche wale camera ki simat. Magnet, magnetic cover, gaari aur loha door rakhein. Phone compass 100% sahi nahi hota, kai degree ka farq ho sakta hai. Pahar ya imaratein ho to suraj/chand der se nazar aa sakta hai. Suraj ko seedha na dekhein.</footer>
 </main>
 <nav><div id="chips"></div></nav>
 
@@ -116,6 +119,13 @@ footer{margin-top:16px}
   <label>Tareekh (sunrise/sunset ke liye)<input id="date" type="date"></label>
   <button id="todayBtn">Aaj ki tareekh (auto)</button>
   <button id="close">Band karein</button>
+</dialog>
+<dialog id="cal">
+  <strong>Compass calibration</strong>
+  <div id="calText"></div>
+  <button id="calSet">Abhi set karein</button>
+  <button id="calReset">Calibration hata dein</button>
+  <button id="calClose">Band karein</button>
 </dialog>
 <script>/*
  MIT
@@ -396,6 +406,8 @@ function qibla(lat, lon) {
 }
 let loc = {name:"Karachi",lat:24.8607,lon:67.0011}, source = "default", accuracy = null;
 let picked = "qibla", raw = null, rawTilt = 0, heading = null, tilt = 0, locked = false, followToday = true;
+let mode = "flat", fix = 0, iosOffset = null, samples = [];
+try { const f = parseFloat(localStorage.getItem("compass-fix")); if (Number.isFinite(f)) fix = f; } catch (e) {}
 let data = {}, dec = 0, watchId = null, frame = 0, lastEvent = 0;
 const icon = k => `<svg class="ic" style="color:${TARGETS[k].color}"><use href="#i-${k}"/></svg>`;
 const store = {get(){try{return JSON.parse(localStorage.getItem("sunmoon-loc"))}catch(e){return null}},set(v){try{localStorage.setItem("sunmoon-loc",JSON.stringify(v))}catch(e){}}};
@@ -519,7 +531,7 @@ function update() {
   const rot = live ? -heading : 0;
   $("dial").setAttribute("transform", `rotate(${rot})`);
   $("dial").querySelectorAll(".up").forEach(e => e.setAttribute("transform", `rotate(${-rot})`));
-  $("compass").style.transform = live ? `rotateX(${Math.max(-30, Math.min(30, tilt*.5))}deg)` : "";
+  $("compass").style.transform = live && mode === "flat" ? `rotateX(${Math.max(-25, Math.min(25, tilt*.5))}deg)` : "";
   const below = v && v.alt !== undefined && v.alt <= 0;
   const want = !v || v.alt === undefined || below ? 0 : v.alt;
   const gy = a => 210 - (Math.max(-20, Math.min(90, a)) + 20) / 110 * 196;
@@ -532,44 +544,120 @@ function update() {
   if (!v) text = "Is tareekh ko nahi hota";
   else if (!live) text = `${dirName(v.az)} ki taraf`;
   else {
-    const dh = norm(v.az - heading + 180) - 180, dv = want - tilt, parts = [];
-    if (Math.abs(dh) > 4) parts.push(dh > 0 ? `${Math.abs(dh).toFixed(0)}° daayen ghoomein →` : `← ${Math.abs(dh).toFixed(0)}° baayen ghoomein`);
-    else if (Math.abs(dv) > 6) parts.push(dv > 0 ? `↑ Sira ${Math.abs(dv).toFixed(0)}° uthayein` : `↓ Sira ${Math.abs(dv).toFixed(0)}° jhukayein`);
-    ok = !parts.length;
-    text = ok ? `✓ ${TARGETS[picked].label} bilkul saamne hai` : parts[0];
+    const dh = norm(v.az - heading + 180) - 180, dv = want - tilt;
+    const high = v.alt !== undefined && v.alt > 25;
+    if (Math.abs(dh) > 3) text = dh > 0 ? `${Math.abs(dh).toFixed(0)}° daayen ghoomein →` : `← ${Math.abs(dh).toFixed(0)}° baayen ghoomein`;
+    else if (mode === "camera" && v.alt !== undefined && !below && Math.abs(dv) > 5) text = dv > 0 ? `↑ Camera ${Math.abs(dv).toFixed(0)}° ooper karein` : `↓ Camera ${Math.abs(dv).toFixed(0)}° neeche karein`;
+    else { ok = true; text = mode === "flat" && high ? `✓ Simat sahi. ${Math.round(v.alt)}° ooper: phone khara karein` : `✓ ${TARGETS[picked].label} bilkul saamne hai`; }
   }
   g.textContent = text + (below ? " (ufaq se neeche)" : "");
   g.className = ok ? "ok" : "";
   if (ok && !locked && navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(120);
   locked = ok;
-  if (live) $("status").textContent = `Aap ka rukh ${Math.round(heading) % 360}° ${dirName(heading)}`;
+  if (live) {
+    $("status").textContent = `Aap ka rukh ${Math.round(heading) % 360}° ${dirName(heading)} · ${mode === "flat" ? "Leta hua phone" : "Khara phone (camera ki simat)"}`;
+    $("quality").textContent = quality();
+  }
 }
 
 function animate() {
   frame = 0;
   const dh = norm(raw - heading + 180) - 180, dt = rawTilt - tilt;
-  heading = norm(heading + dh * 0.3); tilt += dt * 0.3;
+  // Chhoti kapkapahat par zyada smoothing, tez ghumane par foran jawab
+  const k = d => Math.min(0.5, Math.max(0.08, Math.abs(d) / 50));
+  heading = norm(heading + dh * k(dh)); tilt += dt * k(dt);
   update();
   if (Math.abs(dh) > 0.15 || Math.abs(dt) > 0.15) frame = requestAnimationFrame(animate);
 }
 
+// Phone ke teeno axis zameen ke hisaab se [East, North, Up]
+function axes(alpha, beta, gamma) {
+  const r = Math.PI/180, ca = Math.cos(alpha*r), sa = Math.sin(alpha*r), cb = Math.cos(beta*r), sb = Math.sin(beta*r), cg = Math.cos(gamma*r), sg = Math.sin(gamma*r);
+  return {
+    x: [ca*cg - sa*sb*sg, sa*cg + ca*sb*sg, -cb*sg],
+    y: [-sa*cb, ca*cb, sb],
+    z: [ca*sg + sa*sb*cg, sa*sg - ca*sb*cg, cb*cg]
+  };
+}
+// Leta phone: screen ka ooperi sira. Khara phone: peeche wale camera ki simat.
+function pointing(alpha, beta, gamma, screenAngle, prevMode) {
+  const a = axes(alpha, beta, gamma), up = a.z[2];
+  const m = up > 0.75 ? "flat" : up < 0.6 ? "camera" : prevMode;
+  const s = Math.sin(screenAngle*Math.PI/180), c = Math.cos(screenAngle*Math.PI/180);
+  const p = m === "flat" ? a.x.map((x,i) => x*s + a.y[i]*c) : a.z.map(n => -n);
+  const flatLen = Math.hypot(p[0], p[1]);
+  return {mode:m, az: flatLen > 0.17 ? norm(Math.atan2(p[0], p[1]) * 180/Math.PI) : null, alt: Math.asin(Math.max(-1, Math.min(1, p[2]))) * 180/Math.PI};
+}
+
+function quality() {
+  const parts = [];
+  if (samples.length > 5) {
+    const spread = Math.max(...samples.map(s => Math.abs(norm(s.az - raw + 180) - 180)));
+    parts.push(spread < 3 ? "Reading stable" : spread < 10 ? "Reading thori hil rahi hai" : "Phone ko roak kar rakhein");
+  }
+  if (samples.length && samples[samples.length-1].acc > 0) parts.push(`sensor andaza ±${Math.round(samples[samples.length-1].acc)}°`);
+  parts.push(fix ? `calibration ${fix > 0 ? "+" : ""}${fix.toFixed(1)}°` : "calibrate nahi kiya");
+  return parts.join(" · ");
+}
+
 // Compass sensor
 function onOrient(e) {
-  let mag = null;
-  if (typeof e.webkitCompassHeading === "number") {
-    if (e.webkitCompassAccuracy < 0) return;
-    mag = e.webkitCompassHeading;
-  } else if (e.absolute && e.alpha !== null) mag = 360 - e.alpha;
-  if (mag === null) return;
+  if (e.alpha === null || e.beta === null || e.gamma === null) return;
   const screenAngle = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-  const h = norm(mag + screenAngle + dec), beta = e.beta || 0;
-  // Bilkul seedha khara (90°) hone par rukh bharosa-mand nahi, is liye purana rakhein
-  if (raw === null || Math.abs(Math.abs(beta) - 90) > 8) raw = h;
-  rawTilt = beta;
+  let alpha;
+  if (typeof e.webkitCompassHeading === "number") {
+    // iPhone: leta hone par compass se alpha ka farq naap kar har angle par istemal
+    if (e.webkitCompassAccuracy >= 0 && axes(e.alpha, e.beta, e.gamma).z[2] > 0.8) {
+      const o = norm(e.webkitCompassHeading - (360 - e.alpha));
+      iosOffset = iosOffset === null ? o : norm(iosOffset + (norm(o - iosOffset + 180) - 180) * 0.1);
+    }
+    if (iosOffset === null) { lastEvent = Date.now(); $("status").textContent = "Shuru karne ke liye phone aik dafa seedha letayein."; return; }
+    alpha = norm(e.alpha - iosOffset);
+  } else if (e.absolute) alpha = e.alpha;
+  else return;
+  const p = pointing(alpha, e.beta, e.gamma, screenAngle, mode);
+  if (p.mode !== mode) { samples = []; mode = p.mode; }
+  // Bilkul ooper ya neeche dekhte waqt simat bharosa-mand nahi, purani rakhein
+  if (p.az !== null) {
+    raw = norm(p.az + dec + fix);
+    const now = Date.now();
+    samples.push({t:now, az:raw, acc:e.webkitCompassAccuracy});
+    samples = samples.filter(s => now - s.t < 1000);
+  }
+  rawTilt = p.alt;
   lastEvent = Date.now();
+  if (raw === null) return;
   if (heading === null) { heading = raw; tilt = rawTilt; $("start").hidden = true; }
   if (!frame) frame = requestAnimationFrame(animate);
 }
+
+// Calibration: suraj ke saaye ya chand ki asli simat se sensor ki ghalti theek karna
+function reference() {
+  const obs = new A.Observer(loc.lat, loc.lon, 0), now = new Date();
+  const s = position(A.Body.Sun, now, obs), m = position(A.Body.Moon, now, obs);
+  if (s.alt > 5 && s.alt < 60) return {az:norm(s.az + 180), text:"Dhoop mein aik seedhi cheez (pen ya lakri) khari karein. Phone zameen par ya hath mein seedha letayein aur us ka ooperi sira saaye ki simat mein (suraj se ulta) bilkul seedha rakhein. Suraj ki taraf na dekhein."};
+  if (s.alt <= 0 && m.alt > 5 && m.alt < 60) return {az:m.az, text:"Phone seedha letayein aur us ka ooperi sira bilkul chand ke neeche wali simat mein rakhein."};
+  return null;
+}
+$("calBtn").onclick = () => {
+  const r = reference();
+  $("calText").textContent = !r ? "Abhi suraj ya chand calibration ke liye munasib oonchai (5° se 60°) par nahi. Din mein suraj nikalne ke thori der baad, ya raat ko chand neecha ho tab karein."
+    : source !== "gps" && source !== "manual" ? "Pehle current location (GPS) aane dein ya shehar chunein." : heading === null ? "Pehle compass chalu karein." : r.text + " Phir button dabayein.";
+  $("calSet").hidden = !(r && heading !== null && (source === "gps" || source === "manual"));
+  $("calReset").hidden = !fix;
+  $("cal").showModal();
+};
+function saveFix(f) { fix = f; samples = []; try { localStorage.setItem("compass-fix", String(f)); } catch (e) {} if (heading !== null) $("quality").textContent = quality(); }
+$("calSet").onclick = () => {
+  const r = reference();
+  if (!r || mode !== "flat" || Date.now() - lastEvent > 2000) { $("calText").textContent = "Phone seedha letayein, simat milayein aur dobara dabayein."; return; }
+  const measured = norm(raw - fix), f = norm(r.az - measured + 180) - 180;
+  if (Math.abs(f) > 40) { $("calText").textContent = `Farq bohat zyada hai (${f.toFixed(0)}°). Simat dobara check karein, magnet ya loha door karein aur phone ko "8" ki shakal mein ghumayein.`; return; }
+  raw = heading = norm(measured + f); saveFix(f); update(); $("cal").close();
+};
+$("calReset").onclick = () => { if (raw !== null) raw = heading = norm(raw - fix); saveFix(0); update(); $("cal").close(); };
+$("calClose").onclick = () => $("cal").close();
+
 function listen() {
   window.addEventListener("deviceorientationabsolute", onOrient);
   window.addEventListener("deviceorientation", onOrient);
